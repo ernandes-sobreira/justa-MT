@@ -16,6 +16,8 @@ from __future__ import annotations
 import csv
 import json
 import sys
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,10 +44,31 @@ UF_BY_PREFIX = {
 }
 
 
+RETRY_WAITS_SECONDS = (60, 180, 420)
+RETRY_HTTP_CODES = {403, 408, 429, 500, 502, 503, 504}
+
+
 def fetch_json(url: str):
+    """Baixa um JSON do SIDRA. O IBGE às vezes recusa (HTTP 403/429/5xx) ou
+    demora a responder; nesses casos tenta de novo após uma espera crescente.
+    Outros erros, ou a falha após todas as tentativas, interrompem o build e
+    os arquivos publicados anteriormente ficam como estão."""
     req = urllib.request.Request(url, headers={"User-Agent":"TEA-Brasil/1.0 (+https://ernandes-sobreira.github.io/justa-MT/tea-brasil/)"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    for attempt, wait in enumerate((0, *RETRY_WAITS_SECONDS), start=1):
+        if wait:
+            print(f"  nova tentativa {attempt} em {wait} s…", flush=True)
+            time.sleep(wait)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRY_HTTP_CODES or attempt > len(RETRY_WAITS_SECONDS):
+                raise
+            print(f"  SIDRA respondeu HTTP {exc.code}", flush=True)
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            if attempt > len(RETRY_WAITS_SECONDS):
+                raise
+            print(f"  SIDRA sem resposta: {exc}", flush=True)
 
 
 def clean_num(value):
